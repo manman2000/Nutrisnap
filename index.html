@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="theme-color" content="#10151c">
+    <title>NutriSnap</title>
+    <style>
+:root{--bg:#eceff1;--panel:#fff;--ink:#10151c;--mut:#5b6570;--acc:#c2185b;--onacc:#fff;--line:#c9d0d6}
+@media(prefers-color-scheme:dark){:root{--bg:#0c0f12;--panel:#14181d;--ink:#eef1f3;--mut:#8d98a3;--acc:#ff6f9c;--onacc:#1a0610;--line:#2c343c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.35 "Helvetica Neue",Helvetica,Arial,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#app{max-width:480px;margin:auto;padding:14px}
+h1,h2{margin:0;font-weight:900;letter-spacing:-.02em}h1{font-size:30px}h2{font-size:26px;line-height:1.1}
+.mut{color:var(--mut);font-size:14px;margin:4px 0}
+.top{display:flex;justify-content:space-between;align-items:baseline;margin:6px 2px 10px}
+.panel{background:var(--panel);border:2px solid var(--ink);padding:12px 14px;margin:0 0 12px}
+.thick{height:8px;background:var(--ink);margin:10px -14px}
+.rule{border-top:1px solid var(--line)}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:7px 0}
+.big{font-size:64px;font-weight:900;letter-spacing:-.04em;line-height:1}
+.bar{height:10px;background:var(--line);margin:8px 0 2px}.bar i{display:block;height:100%;background:var(--acc);transition:width .4s}
+.btn,.opt{display:block;width:100%;padding:14px;margin:8px 0;border:2px solid var(--ink);border-radius:4px;background:var(--ink);color:var(--bg);font-weight:800;font-size:17px;text-align:center;cursor:pointer}
+.opt{background:var(--panel);color:var(--ink);text-align:left;font-weight:700}.opt.on{border-color:var(--acc);box-shadow:inset 6px 0 0 var(--acc)}
+.alt{background:transparent;color:var(--ink)}
+.link{background:none;border:0;color:var(--mut);padding:10px;font-size:14px;text-decoration:underline;cursor:pointer}
+.foot{display:flex;justify-content:center;flex-wrap:wrap}
+.item small{display:block;color:var(--mut);font-size:12px}
+.x{background:none;border:0;color:var(--mut);font-size:18px;padding:0 4px}
+input{width:100%;padding:12px;border:2px solid var(--ink);border-radius:4px;background:var(--panel);color:var(--ink);font-size:17px;margin:4px 0 10px}
+label{display:block;font-size:13px;font-weight:700}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#sheet{display:none}
+#sheet.on{display:flex;position:fixed;inset:0;background:#0009;align-items:flex-end;justify-content:center}
+#sheet .panel{width:100%;max-width:480px;margin:0;max-height:92vh;overflow:auto;padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+#toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--acc);color:var(--onacc);padding:10px 16px;font-weight:700;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:9;max-width:90%;text-align:center}
+#toast.on{opacity:1}
+</style></head>
+    <body>
+      <div id="app">
+      </div>
+      <div id="sheet">
+      </div>
+      <div id="toast">
+      </div>
+      <script>
+const MODEL='claude-sonnet-5-5';
+const $=s=>document.querySelector(s);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let profile=load('profile',null),log=load('log',{}),key=load('apikey','');
+let ans={},step=0,editing=false,draft=null,job=0,tt;
+const today=()=>new Date().toLocaleDateString('en-CA');
+const ACT={sedentary:1.2,light:1.375,moderate:1.55,very:1.725};
+// [label, kcal adjustment per day, protein g per kg bodyweight]
+const GOALS={lose:['Lose weight',-500,2.0],muscle:['Build muscle',300,2.0],gain:['Gain weight',500,1.6],maintain:['Maintain weight',0,1.6]};
+const STEPS=[
+ {k:'goal',q:'What is your goal?',opts:Object.entries(GOALS).map(([v,g])=>[v,g[0]])},
+ {k:'sex',q:'Sex (used in the calorie formula)',opts:[['m','Male'],['f','Female']]},
+ {k:'activity',q:'How active are you?',opts:[['sedentary','Mostly sitting'],['light','Light: 1–3 workouts a week'],['moderate','Moderate: 3–5 workouts a week'],['very','Very: 6–7 workouts a week']]},
+ {k:'age',q:'How old are you?',min:14,max:100,u:'years'},
+ {k:'height',q:'How tall are you?',min:100,max:230,u:'cm'},
+ {k:'weight',q:'How much do you weigh?',min:30,max:300,u:'kg'}];
+function targets(p){
+ const bmr=10*p.weight+6.25*p.height-5*p.age+(p.sex==='m'?5:-161);
+ const g=GOALS[p.goal],floor=p.sex==='m'?1500:1200;
+ return{kcal:Math.round(Math.max(floor,bmr*ACT[p.activity]+g[1])/10)*10,protein:Math.round(p.weight*g[2])};
+}
+function toast(m){const t=$('#toast');t.textContent=m;t.className='on';clearTimeout(tt);tt=setTimeout(()=>t.className='',3500)}
+const app=$('#app');
+function render(){profile&&!editing?dash():quiz()}
+function quiz(){
+ const s=STEPS[step];
+ let h=`<div class="panel"><p class="mut">Question ${step+1} of ${STEPS.length}</p><h2>${s.q}</h2><div class="thick"></div>`;
+ h+=s.opts?s.opts.map(([v,l])=>`<button class="opt ${ans[s.k]===v?'on':''}" data-act="pick" data-v="${v}">${l}</button>`).join('')
+  :`<label>${s.u}<input id="num" type="number" inputmode="decimal" value="${ans[s.k]??''}"></label><button class="btn" data-act="next">${step===STEPS.length-1?'Set my goals':'Next'}</button>`;
+ h+='<div class="foot">'+(step?'<button class="link" data-act="back">Back</button>':'')+(profile?'<button class="link" data-act="qcancel">Keep current goals</button>':'')+'</div></div>';
+ app.innerHTML=h;
+}
+function advance(){
+ if(step<STEPS.length-1){step++;return render()}
+ profile={...ans};editing=false;save('profile',profile);render();
+}
+function dash(){
+ const t=targets(profile),L=log[today()]||[];
+ const k=L.reduce((a,x)=>a+x.kcal,0),p=L.reduce((a,x)=>a+x.protein,0),left=t.kcal-k;
+ app.innerHTML=`<div class="top"><h1>Today</h1><span class="mut">${GOALS[profile.goal][0]}</span></div>
+ <div class="panel"><h2>Nutrition today</h2><div class="thick"></div>
+ <div class="mut">${left>=0?'Calories left':'Calories over'}</div>
+ <div class="row"><span class="big">${Math.abs(left)}</span><span class="mut">${k} of ${t.kcal} kcal</span></div>
+ <div class="bar"><i style="width:${Math.min(k/t.kcal*100,100)}%"></i></div>
+ <div class="thick"></div>
+ <div class="row"><b>Protein</b><span>${p} of ${t.protein} g</span></div>
+ <div class="bar"><i style="width:${Math.min(p/t.protein*100,100)}%"></i></div>
+ <div class="thick"></div>
+ <b>Meals</b>
+ ${L.length?L.map((x,i)=>`<div class="row item rule"><span>${esc(x.name)}<small>${x.protein} g protein</small></span><span>${x.kcal} kcal <button class="x" aria-label="Delete meal" data-act="del" data-i="${i}">✕</button></span></div>`).join(''):'<p class="mut">No meals yet. Scan your first one.</p>'}
+ </div>
+ <label class="btn" style="margin-top:0">Scan a meal<input id="cam" type="file" accept="image/*" capture="environment" hidden></label>
+ <button class="btn alt" data-act="manual">Add a meal manually</button>
+ <div class="foot"><button class="link" data-act="redo">Retake goals quiz</button><button class="link" data-act="key">API key</button></div>
+ <p class="mut" style="text-align:center">Estimates only, not medical advice.</p>`;
+ $('#cam').onchange=scan;
+}
+function sheet(){
+ const s=$('#sheet');s.className=draft?'on':'';
+ if(!draft){s.innerHTML='';return}
+ let h='<div class="panel">';
+ if(draft.busy)h+='<h2>Analyzing meal…</h2><p class="mut">Estimating calories and protein.</p>';
+ else if(draft.key)h+=`<h2>API key</h2><p class="mut">Saved only on this device. Used to analyze meal photos.</p><input id="dkey" type="password" value="${esc(key)}" placeholder="sk-ant-…"><button class="btn" data-act="savekey">Save key</button>`;
+ else h+=`<h2>Add meal</h2><div class="thick"></div>`+(draft.items?`<p class="mut">${draft.items.map(i=>esc(i.name)+' ~'+Math.round(+i.kcal||0)+' kcal').join(', ')}</p>`:'')
+  +`<label>Name<input id="dn" value="${esc(draft.name||'')}"></label><label>Calories<input id="dk" type="number" inputmode="numeric" value="${draft.kcal??''}"></label><label>Protein (g)<input id="dp" type="number" inputmode="numeric" value="${draft.protein??''}"></label>`
+  +(draft.items?'<p class="mut">AI estimates are approximate. Adjust if needed.</p>':'')+'<button class="btn" data-act="add">Add to today</button>';
+ s.innerHTML=h+'<div class="foot"><button class="link" data-act="cancel">Cancel</button></div></div>';
+}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;
+ if(a==='pick'){ans[STEPS[step].k]=b.dataset.v;advance()}
+ else if(a==='next'){const s=STEPS[step],v=parseFloat($('#num').value);if(!(v>=s.min&&v<=s.max))return toast(`Enter a number from ${s.min} to ${s.max}`);ans[s.k]=v;advance()}
+ else if(a==='back'){step--;render()}
+ else if(a==='qcancel'){editing=false;render()}
+ else if(a==='redo'){ans={...profile};step=0;editing=true;render()}
+ else if(a==='del'){log[today()].splice(+b.dataset.i,1);save('log',log);render()}
+ else if(a==='manual'){draft={};sheet()}
+ else if(a==='key'){draft={key:1};sheet()}
+ else if(a==='savekey'){key=$('#dkey').value.trim();save('apikey',key);draft=null;sheet();toast('API key saved')}
+ else if(a==='cancel'){job++;draft=null;sheet()}
+ else if(a==='add'){
+  const n=x=>Math.max(0,Math.round(+$(x).value||0));
+  (log[today()]??=[]).push({name:$('#dn').value.trim()||'Meal',kcal:n('#dk'),protein:n('#dp')});
+  save('log',log);draft=null;sheet();render();
+ }
+});
+function shrink(f){return new Promise((ok,no)=>{const im=new Image();im.onload=()=>{const s=Math.min(1,1024/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*s;c.height=im.height*s;c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(im.src);ok(c.toDataURL('image/jpeg',.8).split(',')[1])};im.onerror=()=>no(new Error('Could not read that photo'));im.src=URL.createObjectURL(f)})}
+async function analyze(b64){
+ const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
+  headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+  body:JSON.stringify({model:MODEL,max_tokens:600,
+   system:'You estimate nutrition from meal photos. Reply with ONLY JSON, no markdown: {"items":[{"name":string,"kcal":number,"protein_g":number}]}. Judge portion sizes visually. If no food is visible return {"items":[]}.',
+   messages:[{role:'user',content:[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}},{type:'text',text:'Estimate calories and protein for everything in this meal.'}]}]})});
+ if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error?.message||'Request failed ('+r.status+')')}
+ const d=await r.json(),t=d.content.map(c=>c.text||'').join('');
+ return JSON.parse(t.replace(/```json|```/g,'').trim()).items||[];
+}
+async function scan(e){
+ const f=e.target.files[0];e.target.value='';if(!f)return;
+ if(!key){draft={key:1};sheet();return toast('Add your API key to scan meals')}
+ const id=++job;draft={busy:1};sheet();
+ try{
+  const items=await analyze(await shrink(f));if(id!==job)return;
+  if(!items.length){draft=null;sheet();return toast('No food found. Retake the photo or add it manually.')}
+  draft={items,name:items.map(i=>i.name).join(', ').slice(0,60),kcal:Math.round(items.reduce((a,i)=>a+(+i.kcal||0),0)),protein:Math.round(items.reduce((a,i)=>a+(+i.protein_g||0),0))};
+ }catch(err){if(id!==job)return;draft=null;toast(err.message||'Scan failed')}
+ sheet();
+}
+render();
+</script></body>
+    </html>
